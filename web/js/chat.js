@@ -126,7 +126,7 @@ function attHTML(a, agent) {
   const mine = attMine(a), k = attKind(a), who = mine ? '' : `<span class="ch-who">${esc(agent || '')}</span>`;
   let body;
   if (k === 'image') body = `<button type="button" class="ch-media" data-act="att-open" data-id="${esc(a.id)}" aria-label="Buka ${esc(a.name)}"><img src="${attThumb(a)}" alt="${esc(a.name)}" loading="lazy"></button>`;
-  else if (k === 'video') body = `<button type="button" class="ch-media vid" data-act="att-play" data-id="${esc(a.id)}" aria-label="Putar ${esc(a.name)}"><img src="${attThumb(a)}" alt="" loading="lazy" onerror="this.remove()"><span class="ch-play">▶</span></button>`;
+  else if (k === 'video') body = `<button type="button" class="ch-media vid" data-act="att-play" data-id="${esc(a.id)}" data-vk="att:${esc(a.id)}" aria-label="Putar ${esc(a.name)}"><img src="${attThumb(a)}" alt="" loading="lazy" onerror="this.remove()"><span class="ch-play">▶</span></button>`;
   else if (k === 'audio') body = `<audio class="ch-audio" src="${attRaw(a)}" controls preload="none"></audio>`;
   else body = `<a class="ch-file" href="${attDl(a)}" download="${esc(a.name)}"><span class="ch-fi">${fileIcon(a.name)}</span><span class="ch-fn"><b>${esc(short(a.name, 48))}</b><small>${fmtSize(a.size)}</small></span><span class="ch-dl" aria-hidden="true">⬇</span></a>`;
   const cap = (a.caption ? `<div class="ch-cap">${esc(a.caption)}</div>` : '') + (a.processing ? '<div class="ch-cap ch-proc">Memproses…</div>' : '') + (mine && a.delivered === false ? '<div class="ch-cap ch-proc">Tersimpan, belum sampai ke sesi</div>' : '');
@@ -160,6 +160,28 @@ function lightbox(a) {
   document.body.appendChild(el); $('[data-x]', el).focus();
 }
 
+/* ---- video: tetap jalan saat chat digambar ulang, dan cuma satu yang main ---- */
+const vkey = v => v.dataset.vk || v.getAttribute('src') || '';
+/** Video yang sudah diputar (main atau dijeda di tengah) disimpan supaya tidak ter-reset oleh paint(). */
+function keepVideos(list) {
+  const m = new Map();
+  for (const v of list.querySelectorAll('video')) if (!v.muted && (!v.paused || v.currentTime > 0) && vkey(v)) m.set(vkey(v), v);
+  return m;
+}
+/** Tempel lagi elemen lama di tick yang sama dengan pembongkaran, jadi browser tidak sempat mem-pause. */
+function restoreVideos(list, keep) {
+  for (const [k, v] of keep) {
+    const spot = [...list.querySelectorAll('[data-vk], video')].find(x => vkey(x) === k);
+    if (spot && spot !== v) spot.replaceWith(v);
+  }
+}
+const videoPlaying = list => [...list.querySelectorAll('video')].some(v => !v.paused && !v.muted);
+// Putar satu video bersuara, yang lain dijeda (pratinjau bisu yang loop dibiarkan).
+document.addEventListener('play', e => {
+  const t = e.target; if (!(t instanceof HTMLVideoElement) || t.muted) return;
+  for (const v of document.querySelectorAll('video')) if (v !== t && !v.paused && !v.muted) v.pause();
+}, true);
+
 // Chat yang sedang terpasang per sesi, supaya toast hanya muncul untuk sesi yang tidak dibuka.
 const mounted = new Map();
 onLive(msg => {
@@ -177,7 +199,7 @@ const QUICK = [['lanjut', 'say', 'lanjut'], ['ya', 'say', 'ya'], ['Hentikan', 'd
 export function mountChat(host, o) {
   let history = { items: [] };
   let showOld = false, oldN = 0, shownOldN = 0; // berkas dari sebelum /clear: disembunyikan sampai diminta
-  let size = null, timer = 0, bump = 0, dead = false, loading = false, sticky = true, items = [], gs = [], atts = [], outbox = [], unsub = null, pvs = [], wasOff = false;
+  let size = null, timer = 0, bump = 0, dead = false, loading = false, sticky = true, paintLater = false, items = [], gs = [], atts = [], outbox = [], unsub = null, pvs = [], wasOff = false;
   const pend = document.createElement('div'); pend.className = 'ch-pend';
   const typ = document.createElement('div'); typ.className = 'ch-typing-wrap';
   mounted.set(o.sid, (mounted.get(o.sid) || 0) + 1);
@@ -199,6 +221,8 @@ export function mountChat(host, o) {
   const list = $('[data-slot="list"]', host);
   const paintKx = mountPanel($('[data-slot="kx"]', host), () => o.sess());
   paintKx();
+  const onFs = () => { if (paintLater && !document.fullscreenElement && !dead) { paintLater = false; paint(); } };
+  document.addEventListener('fullscreenchange', onFs);
   list.addEventListener('scroll', () => { sticky = list.scrollHeight - list.scrollTop - list.clientHeight < 60; }, { passive: true });
 
   const running = () => { const s = o.sess(); return !!s && (s.status === 'working' || s.status === 'waiting'); };
@@ -308,6 +332,9 @@ export function mountChat(host, o) {
   }
   /** Gabungkan seluruh percakapan menurut waktu; unggahan yang sedang jalan selalu di ujung bawah. */
   function paint() {
+    // layar penuh: jangan bongkar DOM-nya (keluar dari fullscreen); gambar ulang setelah keluar
+    if (document.fullscreenElement && list.contains(document.fullscreenElement)) { paintLater = true; return; }
+    const keep = keepVideos(list);
     const open = new Set([...list.querySelectorAll('details[open]')].map(d => d.dataset.k));
     gs = buildChat(chatTimeline(items, outbox, atts, pvs));
     const rows = gs.map((g, i) => g.k === 'outbox' ? outboxRow(g.item)
@@ -320,15 +347,16 @@ export function mountChat(host, o) {
     list.innerHTML = old + (rows.length || pend.childElementCount ? rows.join('') : '<p class="ch-empty">Belum ada percakapan di transcript.</p>');
     list.appendChild(pend);
     for (const d of list.querySelectorAll('details[data-k]')) if (open.has(d.dataset.k)) d.open = true;
+    restoreVideos(list, keep);
     paintTyping();
-    if (sticky) list.scrollTop = list.scrollHeight;
+    if (sticky && !videoPlaying(list)) list.scrollTop = list.scrollHeight;
   }
   /** "Sedang mengetik…" di ujung bawah selama sesi bekerja dan jawaban terbarunya belum muncul. */
   function paintTyping() {
     const html = typingHTML(o.sess(), buildChat(items));
     if (typ.dataset.h === html) { if (html && typ.parentNode !== list) list.appendChild(typ); return; }
     typ.dataset.h = html; typ.innerHTML = html;
-    if (html) { list.appendChild(typ); if (sticky) list.scrollTop = list.scrollHeight; } else typ.remove();
+    if (html) { list.appendChild(typ); if (sticky && !videoPlaying(list)) list.scrollTop = list.scrollHeight; } else typ.remove();
   }
   /* ---- pratinjau dari sesi ini (pratinjau_kirim) sebagai gelembung dengan tombol aksinya ---- */
   const pvOffice = () => o.sess()?.office || o.ctx?.office?.id;
@@ -475,7 +503,7 @@ export function mountChat(host, o) {
     else if (b.dataset.act === 'att-open') { const a = atts.find(x => x.id === b.dataset.id); if (a) lightbox(a); }
     else if (b.dataset.act === 'att-play') {
       const a = atts.find(x => x.id === b.dataset.id); if (!a) return;
-      b.outerHTML = `<video class="ch-video" src="${attRaw(a)}" poster="${attThumb(a)}" controls autoplay playsinline preload="metadata"></video>`;
+      b.outerHTML = `<video class="ch-video" data-vk="att:${esc(a.id)}" src="${attRaw(a)}" poster="${attThumb(a)}" controls autoplay playsinline preload="metadata"></video>`;
     }
     else if (b.dataset.act === 'ch-say') { if (await o.send(b.dataset.text)) bumpLoad(); }
     else if (b.dataset.act === 'ch-pick') {
@@ -524,6 +552,6 @@ export function mountChat(host, o) {
     update() { paintKx(); paintStatus(); paintSubs(); paintPerm(); paintTyping(); bumpLoad(700); },
     live(msg) { if (msg.t?.startsWith('inbox')) paintPerm(); },
     refresh() { bumpLoad(1200); },
-    destroy() { dead = true; unsub?.(); for (const j of queue) j.ctl.abort(); const c = (mounted.get(o.sid) || 1) - 1; c ? mounted.set(o.sid, c) : mounted.delete(o.sid); clearInterval(timer); clearInterval(subTick); clearTimeout(bump); },
+    destroy() { dead = true; unsub?.(); document.removeEventListener('fullscreenchange', onFs); for (const j of queue) j.ctl.abort(); const c = (mounted.get(o.sid) || 1) - 1; c ? mounted.set(o.sid, c) : mounted.delete(o.sid); clearInterval(timer); clearInterval(subTick); clearTimeout(bump); },
   };
 }
