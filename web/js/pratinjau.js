@@ -83,7 +83,13 @@ const jenisTag = j => `<span class="pv-jn pv-jn-${esc(j)}">${esc(JENIS[j] || j)}
 const icon = f => `<span class="pv-ic pv-ic-${f.kind}">${KIND_ICON[f.kind] || 'FILE'}</span><span class="pv-ic-name">${esc(f.name)}</span>`;
 const ICON_FALLBACK = `this.parentNode.classList.add('pv-noth');this.remove()`;
 function preview(f) {
-  if (f.kind === 'image') return `<img src="${esc(f.thumb || f.url)}" alt="${esc(f.name)}" loading="lazy" onerror="if(this.src!=='${esc(f.url)}')this.src='${esc(f.url)}'">`;
+  // Gambar kecil gagal -> coba berkas asli SEKALI, gagal lagi -> ikon. Jangan bandingkan this.src dengan
+  // f.url: this.src selalu absolut, f.url relatif, jadi tak pernah sama dan onerror berulang tanpa henti
+  // (15 Des 2026: berkas yang sudah dibersihkan bikin loop 404 ratusan kali/detik, fseventsd bengkak 60+ GB).
+  if (f.kind === 'image') {
+    const retry = f.thumb && f.thumb !== f.url ? `if(!this.dataset.fb){this.dataset.fb=1;this.src='${esc(f.url)}';return}` : '';
+    return `<img src="${esc(f.thumb || f.url)}" alt="${esc(f.name)}" loading="lazy" onerror="${retry}this.onerror=null;${ICON_FALLBACK}"><span class="pv-fb">${icon(f)}</span>`;
+  }
   if (f.thumb) return `<img src="${esc(f.thumb)}" alt="${esc(f.name)}" loading="lazy" onerror="${ICON_FALLBACK}">${f.kind === 'video' ? '<span class="pv-play">▶</span>' : ''}<span class="pv-fb">${icon(f)}</span>`;
   return icon(f) + (f.thumbState === 'menyiapkan' ? '<small class="hint">menyiapkan gambar kecil…</small>' : '');
 }
