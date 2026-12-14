@@ -665,6 +665,13 @@ route('POST', '/api/daemon/restart', async req => {
   setTimeout(stop, 500); // beri waktu respons + audit terkirim
   return { ok: true, backup, pid: process.pid };
 });
+/* layar Mac ini padam, mesinnya tetap menyala: shift di tmux dan daemon jalan terus (bukan sleep) */
+route('POST', '/api/daemon/display-off', async () => {
+  if (process.platform !== 'darwin') throw new Error('Mematikan layar hanya didukung di macOS.');
+  const { execFile } = await import('node:child_process');
+  await new Promise((resolve, reject) => execFile('/usr/bin/pmset', ['displaysleepnow'], { timeout: 5000 }, e => (e ? reject(new Error('Layar gagal dimatikan: ' + e.message)) : resolve())));
+  return { ok: true };
+});
 const SETTINGS_FILE = path.join(CLAUDE_DIR, 'settings.json');
 route('POST', '/api/hooks/install', () => {
   const raw = fs.existsSync(SETTINGS_FILE) ? fs.readFileSync(SETTINGS_FILE, 'utf8') : '{}';
@@ -889,6 +896,7 @@ const DESCRIBE = {
   'POST /api/offices/:id/meetings': (p, b) => `memulai rapat "${short(b.topic, 80)}"`,
   'POST /api/offices/:id/meetings/:mid/say': (p, b) => `menyela rapat: ${short(b.text, 160)}`,
   'POST /api/settings': () => 'mengubah pengaturan kantor',
+  'POST /api/daemon/display-off': () => 'mematikan layar Mac (tanpa sleep)',
   'POST /api/daemon/restart': (p, b) => `memulai ulang kantor${b.force ? ' (memutus rapat yang berjalan)' : ''}`,
   'POST /api/akun/anggota': (p, b) => `membuat akun ${short(b.username, 32)} (${b.role || 'anggota'})`,
   'PATCH /api/akun/anggota/:mid': (p, b) => `mengubah akun ${memberName(p.mid)}${b.disabled === true ? ': dinonaktifkan' : b.disabled === false ? ': diaktifkan lagi' : ''}${b.role ? `, peran ${b.role}` : ''}`,
