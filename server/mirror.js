@@ -9,6 +9,9 @@
 //   ditarik (tail -c +N) dan di-append ke salinan. File yang baru berubah dicek tiap ≈1 s, yang diam mundur sampai
 //   beberapa detik. Mesin offline dilewati. File remote mengecil → salinan dibuat ulang (inode baru, jadi pembaca
 //   inkremental seperti jsonl.scanAppended mulai dari awal).
+// - Mesin loopback (ssh 'local:', yaitu Mac ini sendiri): tidak disalin. Salinannya hard link ke file asli, jadi tidak
+//   memakai ruang dua kali, langsung ikut bertambah, dan tetap ada saat file aslinya dihapus. Karena satu file dengan
+//   aslinya, salinan ini TIDAK BOLEH ditulis (lihat apply). Kalau link gagal (beda volume), jatuh ke cara menyalin.
 // - Pendaftaran tidak disimpan; saat daemon mulai, startMirror() memanggil rearmFromDb() untuk sesi remote yang belum berakhir.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -74,8 +77,39 @@ function plan(e, size, mtime) {
   if (size === have) return null;
   return { offset: have, fresh: false };
 }
+const isLoop = id => String(mx.getMachine(id)?.ssh || '').startsWith('local:');
+const statOf = f => { try { return fs.statSync(f); } catch { return null; } };
+const sameFile = (a, b) => !!a && !!b && a.ino === b.ino && a.dev === b.dev;
+
+/**
+ * Mesin loopback: jadikan salinan hard link ke file asli. Mengembalikan byte yang bertambah sejak pemeriksaan terakhir,
+ * atau null bila tidak berlaku (mesin lain, atau link gagal) sehingga pemanggil menyalin seperti biasa.
+ * KANTOR_MIRROR_COPY=1 mematikannya (tes jalur salin memakai mesin 'local:' sebagai pengganti ssh).
+ */
+function linkLoop(e) {
+  if (process.env.KANTOR_MIRROR_COPY === '1' || !isLoop(e.machine)) return null;
+  const src = statOf(e.remote);
+  if (!src) { e.missing = true; return 0; } // belum ada, atau sudah dihapus: salinan yang ada dibiarkan
+  if (!src.isFile()) return null;
+  if (!sameFile(src, statOf(e.local))) {
+    const tmp = `${e.local}.${process.pid}.link`;
+    try {
+      fs.mkdirSync(path.dirname(e.local), { recursive: true, mode: 0o700 });
+      fs.rmSync(tmp, { force: true });
+      fs.linkSync(fs.realpathSync(e.remote), tmp);
+      fs.renameSync(tmp, e.local);
+    } catch { try { fs.rmSync(tmp, { force: true }); } catch {} return null; }
+    e.gen++;
+  }
+  const mtime = Math.floor(src.mtimeMs / 1000), grew = Math.max(0, src.size - (e.remoteSize || 0));
+  if (src.size !== e.remoteSize || mtime !== e.mtime) e.changedAt = Date.now();
+  e.missing = false; e.remoteSize = src.size; e.mtime = mtime;
+  return grew;
+}
+
 /** Tulis hasil tarikan ke salinan; jumlah byte yang ditambahkan. */
 function apply(e, p, buf) {
+  if (isLoop(e.machine) && sameFile(statOf(e.remote), statOf(e.local))) return 0; // hard link: menulis = merusak file asli
   if (!buf?.length && !p.fresh) return 0;
   if (p.fresh) { recreate(e, buf || Buffer.alloc(0)); return buf?.length || 0; }
   if (localSize(e.local) !== p.offset) return 0; // ada penulis lain di antara (tarikan sinkron); poller mencoba lagi
@@ -92,6 +126,8 @@ function schedule(e, grew) {
 }
 
 function pullSync(e) {
+  const linked = linkLoop(e);
+  if (linked !== null) { schedule(e, linked > 0); return linked; }
   if (!usable(e.machine) || mx.isOffline(e.machine)) return 0;
   const st = mx.statFile(e.machine, e.remote);
   const p = plan(e, st ? st.size : -1, st ? Math.floor(st.mtimeMs / 1000) : 0);
@@ -190,6 +226,8 @@ export async function tick(now = Date.now()) {
   for (const e of files.values()) {
     if (e.busy || e.nextAt > now) continue;
     if (!usable(e.machine)) { if (!mx.getMachine(e.machine)) files.delete(e.local); continue; }
+    const linked = linkLoop(e);
+    if (linked !== null) { schedule(e, linked > 0); continue; }
     if (mx.isOffline(e.machine)) continue; // ditarik lagi begitu detak jantung melihatnya online
     if (machineBusy.has(e.machine)) continue;
     if (!byMachine.has(e.machine)) byMachine.set(e.machine, []);
@@ -207,6 +245,8 @@ export async function syncNow(localPath) {
   let e = files.get(localPath);
   if (!e) { const r = mx.remoteOfMirror(localPath); if (!r || !mx.isRemote(r.machine)) return null; e = entryFor(r.machine, r.file); ensureLocal(e.local); }
   if (!usable(e.machine) || mx.isOffline(e.machine)) return localSize(e.local);
+  const linked = linkLoop(e);
+  if (linked !== null) { schedule(e, linked > 0); return localSize(e.local); }
   for (let i = 0; i < 64 && e.busy; i++) await new Promise(r => setTimeout(r, 25));
   e.busy = true;
   try {
@@ -265,7 +305,6 @@ export function startMirror() {
 export function stopMirror() { clearInterval(timer); timer = null; }
 
 /* ---------------- folder cermin untuk pemindai (payroll, Codex) ---------------- */
-const isLoop = id => String(mx.getMachine(id)?.ssh || '').startsWith('local:');
 const ls = d => { try { return fs.readdirSync(d, { withFileTypes: true }).filter(x => x.isDirectory()).map(x => x.name); } catch { return []; } };
 
 /**

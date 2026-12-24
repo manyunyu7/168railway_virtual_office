@@ -72,6 +72,7 @@ Mac 1 (hub: daemon kantor)                        Mac 2 (mesin "mac-studio")
 - `mirrorTranscript(machine, remoteFile)` → path lokal (sinkron). Mendaftarkan file untuk ditarik dan langsung menarik sekali.
 - `startMirror()` / `stopMirror()`: poller async (≈1 s untuk sesi aktif, mundur saat idle). `syncNow(localPath)`.
 - Hanya menarik byte yang ditambahkan (`tail -c +N`). Kalau file remote mengecil, salinan dibuat ulang.
+- Mesin loopback (`ssh: "local:"`): salinan = hard link ke file asli, tanpa ruang dobel. Jangan pernah menulis ke salinan ini.
 
 ### Auth (agen 2)
 - `identify()`: Bearer = token mesin → `{ kind: 'machine', machine: id, ip }`. Berlaku di mode tunggal dan mode akun,

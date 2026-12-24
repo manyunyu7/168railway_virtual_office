@@ -6,6 +6,7 @@ import path from 'node:path';
 
 process.env.KANTOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'kc-cermin-'));
 fs.writeFileSync(path.join(process.env.KANTOR_HOME, 'config.json'), JSON.stringify({ roots: [process.env.KANTOR_HOME], token: 'x' }));
+process.env.KANTOR_MIRROR_COPY = '1'; // mesin 'local:' di sini mewakili Mac lain: uji jalur salin (hard link: cermin-link.test.js)
 const mx = await import('../server/machines.js');
 const mirror = await import('../server/mirror.js');
 const { subagentTokens } = await import('../server/subtokens.js');
